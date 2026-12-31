@@ -147,7 +147,7 @@ class SettingsDialog(QDialog):
         self._redis_ttl_spin.setRange(1, 86400)
         redis_form.addRow("TTL seconds:", self._redis_ttl_spin)
 
-        chroma_group = QGroupBox("ChromaDB (Long-term Memory)")
+        chroma_group = QGroupBox("SQLite (Long-term Memory)")
         chroma_form = QFormLayout(chroma_group)
         self._chroma_path_edit = QLineEdit()
         chroma_form.addRow("Persist directory:", self._chroma_path_edit)

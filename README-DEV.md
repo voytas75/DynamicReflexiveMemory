@@ -2,7 +2,7 @@
 
 ## Current Status
 - Primary entry point is `main.py`, which launches the PySide6 GUI by default and falls back to CLI mode automatically in headless environments.
-- Data layer combines Redis (working memory), ChromaDB (episodic/semantic stores), and persisted review cycles handed off to the GUI telemetry panels.
+- Data layer combines Redis (working memory), SQLite (episodic/semantic stores), and persisted review cycles handed off to the GUI telemetry panels.
 - Strict typing enforced through Pydantic models, dataclasses, and Pyright strict mode for core modules.
 - Local runtime first; external providers are optional and configured through environment variables or `config/config.json`.
 - `uv` is supported for environment creation, installs, and command execution; plain `pip`/`venv` remains valid.
@@ -34,7 +34,11 @@
    docker compose up -d
    ```
    - Redis listens on port `6379`.
-   - ChromaDB persists via the Python package (no container needed).
+   - SQLite stores long-term memory in `drm_memory.sqlite3` under the configured `memory.chromadb.persist_directory`.
+     On first use of a collection, DRM imports its live records from the ChromaDB 0.5 database `chroma.sqlite3` in that directory.
+     Stop any previous DRM process before upgrading. The original database and index files are kept as a backup. New writes go to SQLite.
+     With Azure embeddings configured, the first vector search for each layer regenerates and caches missing vectors from the imported documents. Vector search ranks the records in the requested layer by squared Euclidean distance.
+     When embeddings are unavailable, SQLite still persists records and supports text search.
    - Ollama (port `11434`) can serve local models; pull models with `ollama pull <model>`.
 3. **Run DRM**
    ```bash
@@ -47,7 +51,7 @@
    # Explicit raw output for a trusted local terminal only
    uv run python main.py --mode cli --task "Draft integration plan" --show-result
    ```
-   CLI workflow failures return a non-zero exit code. A completed task with incomplete persistence returns exit code `2`, logs only the affected storage boundaries, and should be retried after storage remediation; automatic drift mitigation is skipped when a primary persistence boundary fails. `long_term_memory:volatile` specifically means Chroma accepted only process-local fallback data, so long-term memory will not survive a restart until durable Chroma storage is restored. Default console logs redact prompts, results, feedback, and provider failures: execution/review and Azure embedding/Chroma storage failures expose only the stage or layer, attempt where applicable, and exception-class label. `--show-result` is an explicit opt-in that writes raw task output to stdout.
+   CLI workflow failures return a non-zero exit code. A completed task with incomplete persistence returns exit code `2`, logs only the affected storage boundaries, and should be retried after storage remediation; automatic drift mitigation is skipped when a primary persistence boundary fails. `long_term_memory:volatile` specifically means the SQLite store accepted only process-local fallback data, so long-term memory will not survive a restart until durable SQLite storage is restored. Default console logs redact prompts, results, feedback, and provider failures: execution/review and Azure embedding/SQLite storage failures expose only the stage or layer, attempt where applicable, and exception-class label. `--show-result` is an explicit opt-in that writes raw task output to stdout.
 
 ## Configuration & Secrets
 - Copy `config/config.example.json` to `config/config.json` and update provider credentials before first run.
@@ -80,13 +84,13 @@
   ```
 - Without `uv`, run the same commands directly from the activated virtualenv.
 - Favor `hypothesis` strategies for boundary inputs (long prompts, Unicode edge cases, malformed JSON payloads).
-- Redis acceptance provisions a temporary Docker container on a dynamically assigned loopback port; real Chroma acceptance uses a temporary persistence directory and a deterministic local embedding function, so neither test requires a provider or project data.
+- Redis acceptance provisions a temporary Docker container on a dynamically assigned loopback port; SQLite cutover tests use a temporary persistence directory and a deterministic local embedding function, so neither test requires a provider or project data.
 - Mock outbound HTTP/database calls with `pytest-mock`, `vcrpy`, or async test clients to keep suites deterministic.
 - Keep coverage ≥85% on core logic modules; justify exceptions in PR descriptions if temporary.
 
 ## Memory & Telemetry
 - **Memory Revision Log**: mutations append redacted audit records to `data/logs/memory_revisions.jsonl`; use `DRM_MEMORY_LOG_PATH` to override for CI. Each application initialization atomically prunes records older than 30 days, discards malformed entries, and re-chains the retained log. Set `DRM_MEMORY_AUDIT_LOG_MODE=full` only for a trusted local audit session that explicitly requires raw payload replay.
-- **Semantic Graph**: embeddings and relationship weights live in ChromaDB. Drift mitigation routines decay weights to prioritize fresh context.
+- **Semantic Graph**: embeddings and relationship weights live in SQLite. Drift mitigation routines decay weights to prioritize fresh context.
 - **Drift Analytics**: every controller run records latency, verdicts, mitigation plans, and SLO breaches. Access programmatically via `MemoryManager.list_drift_analytics()` or inspect in the GUI Drift Trends tab.
 - **Prompt trust boundary**: retrieved working, episodic, semantic, relation, and review records are rendered as untrusted reference data and bounded to 6,000 characters; the current task instruction remains separate.
 - **Observability**: extend `drm.metrics` and `drm.span` loggers for custom sinks. CLI logs retain execution metadata but omit prompts, results, feedback, and review text by default. Wrap external I/O with timeout-aware calls and surface actionable exception messages.

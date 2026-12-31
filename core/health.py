@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 from importlib import metadata
 from pathlib import Path
 from typing import Any, List, Optional, cast
 
 from config.settings import AppConfig, EmbeddingConfig
 from core.exceptions import HealthCheckError
+from core.sqlite_memory import SQLiteMemoryCollection
 
 LOGGER = logging.getLogger("drm.health")
 PACKAGE_NAME = "dynamic-reflexive-memory"
@@ -29,7 +31,7 @@ def run_startup_checks(config: AppConfig) -> List[str]:
 
     warnings: List[str] = []
     warnings.extend(_check_redis(config))
-    warnings.extend(_check_chromadb(config))
+    warnings.extend(_check_long_term_memory(config))
     warnings.extend(_check_litellm())
     warnings.extend(_check_credentials(config))
     return warnings
@@ -62,28 +64,18 @@ def _check_redis(config: AppConfig) -> List[str]:
     return []
 
 
-def _check_chromadb(config: AppConfig) -> List[str]:
+def _check_long_term_memory(config: AppConfig) -> List[str]:
+    storage_cfg = config.memory.chromadb
     try:
-        import chromadb as chromadb_module
-    except ImportError:
-        return [
-            "chromadb not installed; long-term memory will not persist between runs.",
-        ]
-
-    chroma_cfg = config.memory.chromadb
-    persist_dir = Path(chroma_cfg.persist_directory)
-    try:
-        persist_dir.mkdir(parents=True, exist_ok=True)
-        client = cast(Any, chromadb_module).PersistentClient(path=str(persist_dir))
-        client.list_collections()
-    except Exception as exc:  # pragma: no cover - runtime dependent
-        LOGGER.warning(
-            "ChromaDB availability check failed (%s); using in-memory memory store.",
-            exc,
+        SQLiteMemoryCollection(
+            Path(storage_cfg.persist_directory), storage_cfg.collection
         )
-        return [
-            "chromadb unavailable; in-memory persistence activated.",
-        ]
+    except (OSError, sqlite3.Error) as exc:
+        LOGGER.warning(
+            "SQLite memory availability check failed (error_type=%s).",
+            type(exc).__name__,
+        )
+        return ["SQLite long-term memory unavailable; using in-memory fallback."]
     return []
 
 

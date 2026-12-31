@@ -74,7 +74,7 @@ class RedisConfig(BaseModel):
 
 
 class ChromaDBConfig(BaseModel):
-    """ChromaDB long-term storage configuration."""
+    """Long-term storage configuration using the legacy chromadb key."""
 
     persist_directory: str = Field(..., min_length=1)
     collection: str = Field("drm_memory", min_length=1)

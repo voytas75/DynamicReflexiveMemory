@@ -203,11 +203,12 @@ def test_redis_store_recovers_after_restart(
 
 def test_redis_fallback_store_when_unavailable(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "fallback.jsonl"))
+    def unavailable(_client: redis.Redis) -> None:
+        raise redis.ConnectionError("Redis unavailable")
+
+    monkeypatch.setattr(redis.Redis, "ping", unavailable)
     config = load_app_config()
-    config.memory.redis.port = 6390
     config.memory.redis.ttl_seconds = 3
 
     store = RedisMemoryStore(config)
