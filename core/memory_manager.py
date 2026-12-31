@@ -1,4 +1,4 @@
-"""Hybrid memory manager combining Redis and ChromaDB layers.
+"""Hybrid memory manager combining Redis and SQLite layers.
 
 Updates:
     v0.1 - 2025-11-06 - Implemented Redis/ChromaDB memory scaffolding with graceful fallbacks for development environments.
@@ -26,16 +26,18 @@ from __future__ import annotations
 import json
 import logging
 import os
-from difflib import SequenceMatcher
+import sqlite3
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
-from math import ceil
+from difflib import SequenceMatcher
+from math import ceil, isfinite
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, cast
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, cast
 
 from config.settings import AppConfig, EmbeddingConfig
 from core.exceptions import MemoryError
 from core.memory_revisions import MemoryRevisionLogger
+from core.sqlite_memory import SQLiteMemoryCollection
 from core.telemetry import emit_metric, log_span, publish_event
 from models.memory import (
     DriftAnalyticsRecord,
@@ -45,30 +47,12 @@ from models.memory import (
     WorkingMemoryItem,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CHROMA_CACHE = PROJECT_ROOT / "data" / "chromadb" / "cache"
-os.environ.setdefault("CHROMA_TELEMETRY", "FALSE")
-try:
-    DEFAULT_CHROMA_CACHE.mkdir(parents=True, exist_ok=True)
-    os.environ.setdefault("CHROMA_CACHE_DIR", str(DEFAULT_CHROMA_CACHE))
-except OSError:
-    pass
-
 redis_module: Any
-chromadb_module: Any
-chroma_embeddings_module: Any
 
 try:  # pragma: no cover - optional dependency
     import redis as redis_module
 except ImportError:  # pragma: no cover - handled gracefully
     redis_module = None
-
-try:  # pragma: no cover - optional dependency
-    import chromadb as chromadb_module
-    from chromadb.utils import embedding_functions as chroma_embeddings_module
-except ImportError:  # pragma: no cover - handled gracefully
-    chromadb_module = None
-    chroma_embeddings_module = None
 
 try:  # pragma: no cover - optional dependency
     from openai import AzureOpenAI as _AzureOpenAI
@@ -308,73 +292,43 @@ class RedisMemoryStore:
         return self._client is not None
 
 
-class ChromaMemoryStore:
-    """Adapter around ChromaDB for episodic, semantic, and review memory."""
+EmbeddingFunction = Callable[[Sequence[str]], List[List[float]]]
+
+
+class LongTermMemoryStore:
+    """Persist episodic, semantic, review, and analytics records."""
 
     def __init__(self, config: AppConfig) -> None:
-        chroma_cfg = config.memory.chromadb
-        self._persist_directory = chroma_cfg.persist_directory
-        self._collection_name = chroma_cfg.collection
-        self._logger = logging.getLogger("drm.memory.chroma")
-
-        self._client: Optional[Any] = None
-        self._collection: Optional[Any] = None
+        storage_cfg = config.memory.chromadb
+        self._logger = logging.getLogger("drm.memory.long_term")
+        self._collection: SQLiteMemoryCollection | None = None
         self._fallback: Dict[str, Dict[str, Dict[str, object]]] = {
             "episodic": {},
             "semantic": {},
             "review": {},
             "analytics": {},
         }
-        self._embedding_fn: Optional[Any] = None
-        self._supports_vector_query = False
+        self._embedding_fn: EmbeddingFunction | None = None
 
-        if chromadb_module is None:
-            self._logger.warning(
-                "ChromaDB client unavailable; persisting memory in process only."
-            )
-            return
         try:
-            persist_path = Path(self._persist_directory)
-            persist_path.mkdir(parents=True, exist_ok=True)
-            cache_dir = persist_path / "cache"
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            os.environ.setdefault("CHROMA_CACHE_DIR", str(cache_dir))
-        except OSError as exc:
+            self._collection = SQLiteMemoryCollection(
+                Path(storage_cfg.persist_directory), storage_cfg.collection
+            )
+        except (OSError, sqlite3.Error) as exc:
             self._logger.error(
-                "Failed to prepare Chroma directories (error_type=%s); falling back to in-memory store.",
+                "SQLite memory unavailable (error_type=%s); falling back to in-memory store.",
                 type(exc).__name__,
             )
             return
 
         self._embedding_fn = self._build_embedding_function(config)
-        self._supports_vector_query = self._embedding_fn is not None
-        if not self._supports_vector_query:
-            self._logger.warning(
-                "Chroma embedding function unavailable; storing memory in-process."
-            )
-            return
-
-        try:  # pragma: no cover - needs chromadb runtime
-            client = chromadb_module.PersistentClient(path=self._persist_directory)
-            self._client = client
-            self._collection = client.get_or_create_collection(
-                name=self._collection_name,
-                embedding_function=cast(Any, self._embedding_fn),
-            )
-        except Exception as exc:
-            self._logger.error(
-                "ChromaDB connection failed (error_type=%s); falling back to in-memory store.",
-                type(exc).__name__,
-            )
-            self._client = None
 
     @property
     def is_durable(self) -> bool:
-        """Return whether long-term records currently write to persistent Chroma."""
+        """Return whether long-term records currently write to SQLite."""
         return self._collection is not None
 
-    def _build_embedding_function(self, config: AppConfig) -> Optional[object]:
-        """Construct the embedding function if configuration allows."""
+    def _build_embedding_function(self, config: AppConfig) -> EmbeddingFunction | None:
         embedding_cfg = config.embedding
         if embedding_cfg is None:
             return None
@@ -383,20 +337,14 @@ class ChromaMemoryStore:
         if provider == "azure":
             return self._build_azure_embedding_function(embedding_cfg)
 
-        if chroma_embeddings_module is None:
-            self._logger.warning(
-                "Chroma embedding extras unavailable; install the 'openai' extra to enable embeddings."
-            )
-            return None
-
         self._logger.warning(
-            "Embedding provider '%s' not supported; using in-memory store.", provider
+            "Embedding provider '%s' not supported; using text search.", provider
         )
         return None
 
     def _build_azure_embedding_function(
         self, embedding_cfg: EmbeddingConfig
-    ) -> Optional[object]:
+    ) -> EmbeddingFunction | None:
         """Return an embedding function compatible with Azure OpenAI."""
         api_key = os.getenv("AZURE_OPENAI_API_KEY")
         endpoint = os.getenv("AZURE_OPENAI_ENDPOINT") or os.getenv(
@@ -417,7 +365,7 @@ class ChromaMemoryStore:
         ]
         if missing:
             self._logger.warning(
-                "Azure embedding credentials missing (%s); using in-memory store.",
+                "Azure embedding credentials missing (%s); using text search.",
                 ", ".join(missing),
             )
             return None
@@ -440,29 +388,20 @@ class ChromaMemoryStore:
             )
         except Exception as exc:  # pragma: no cover
             self._logger.error(
-                "Failed to initialise Azure OpenAI client (error_type=%s); falling back to in-memory store.",
+                "Failed to initialise Azure OpenAI client (error_type=%s); using text search.",
                 type(exc).__name__,
             )
             return None
 
         class AzureEmbeddingFunction:
-            """Callable embedding function compatible with Chroma."""
+            """Generate embeddings through the configured Azure deployment."""
 
             def __init__(self, azure_client: Any, deployment: str) -> None:
                 self._client = azure_client
                 self._deployment = deployment
 
             def __call__(self, input: Sequence[str]) -> List[List[float]]:
-                return self._embed(list(input))
-
-            def embed_query(self, text: str) -> List[float]:
-                return self._embed([text])[0]
-
-            def embed_documents(self, input: Sequence[str]) -> List[List[float]]:
-                return self._embed(list(input))
-
-            def _embed(self, texts: Sequence[str]) -> List[List[float]]:
-                payload = list(texts)
+                payload = list(input)
                 try:
                     with log_span(
                         "embedding.azure",
@@ -478,7 +417,10 @@ class ChromaMemoryStore:
                         value=len(payload) or 1,
                         deployment=self._deployment,
                     )
-                    return [item.embedding for item in response.data]
+                    return [
+                        item.embedding
+                        for item in sorted(response.data, key=lambda item: item.index)
+                    ]
                 except Exception as exc:  # pragma: no cover
                     raise MemoryError(
                         "Azure embedding request failed "
@@ -490,31 +432,44 @@ class ChromaMemoryStore:
     def _store_in_collection(
         self, layer: str, entry_id: str, payload: Dict[str, object]
     ) -> None:
-        """Store data either via ChromaDB or fallback map."""
-        if self._collection is None:  # fallback path
+        """Store a record in SQLite, falling back when storage is inaccessible."""
+        if self._collection is None:
             self._fallback[layer][entry_id] = dict(payload)
             return
 
-        try:  # pragma: no cover - depends on chromadb
-            self._collection.upsert(
-                ids=[f"{layer}:{entry_id}"],
-                documents=[json.dumps(payload, default=str)],
-                metadatas=[{"layer": layer}],
-            )
+        document = json.dumps(payload, default=str)
+        try:
+            vector = self._embed([document])[0] if self._embedding_fn else None
+            embedding = json.dumps(vector) if vector is not None else None
+            self._collection.upsert(layer, entry_id, document, embedding)
         except Exception as exc:
-            message = str(exc).lower()
-            if "permission" in message or "embedding function" in message:
+            if isinstance(exc, PermissionError) or (
+                isinstance(exc, sqlite3.OperationalError)
+                and (getattr(exc, "sqlite_errorcode", 0) & 0xFF)
+                in {sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM}
+            ):
                 self._logger.warning(
-                    "ChromaDB unavailable (error_type=%s); reverting to in-memory store.",
+                    "SQLite memory unavailable (error_type=%s); reverting to in-memory store.",
                     type(exc).__name__,
                 )
                 self._collection = None
-                self._fallback[layer][entry_id] = payload
+                self._fallback[layer][entry_id] = dict(payload)
                 return
             raise MemoryError(
                 f"Failed to persist {layer} memory entry "
                 f"(error_type={type(exc).__name__})."
             ) from None
+
+    def _embed(self, documents: Sequence[str]) -> List[List[float]]:
+        if self._embedding_fn is None:
+            raise ValueError("Embedding provider is unavailable.")
+        vectors = self._embedding_fn(documents)
+        if len(vectors) != len(documents) or any(
+            not vector or not all(isfinite(value) for value in vector)
+            for vector in vectors
+        ):
+            raise ValueError("Embedding provider returned invalid vectors.")
+        return vectors
 
     def add_episodic(self, entry: EpisodicMemoryEntry) -> None:
         """Persist an episodic memory entry."""
@@ -533,21 +488,11 @@ class ChromaMemoryStore:
         self._store_in_collection("analytics", record.id, asdict(record))
 
     @staticmethod
-    def _response_values(response: object, key: str) -> List[object]:
-        """Return a response field as a safely typed list."""
-        if not isinstance(response, dict):
-            return []
-        mapping = cast(Dict[str, object], response)
-        value = mapping.get(key)
-        return cast(List[object], value) if isinstance(value, list) else []
-
-    @classmethod
-    def _response_first_values(cls, response: object, key: str) -> List[object]:
-        """Return the first nested response field list when it exists."""
-        values = cls._response_values(response, key)
-        if not values or not isinstance(values[0], list):
-            return []
-        return cast(List[object], values[0])
+    def _decode_document(document: str) -> Dict[str, object]:
+        payload = json.loads(document)
+        if not isinstance(payload, dict):
+            raise ValueError("Expected a memory record.")
+        return cast(Dict[str, object], payload)
 
     def get_semantic(self, node_id: str) -> Optional[Dict[str, object]]:
         """Return a semantic node payload by identifier if available."""
@@ -555,44 +500,26 @@ class ChromaMemoryStore:
             record = self._fallback["semantic"].get(node_id)
             return dict(record) if record is not None else None
 
-        try:  # pragma: no cover - depends on chromadb
-            response = self._collection.get(
-                ids=[f"semantic:{node_id}"],
-                include=["documents"],
-            )
-        except Exception as exc:  # pragma: no cover - chromadb failure
+        try:
+            document = self._collection.get("semantic", node_id)
+            return self._decode_document(document) if document is not None else None
+        except Exception as exc:
             raise MemoryError(
                 f"Failed to fetch semantic node (error_type={type(exc).__name__})."
             ) from None
 
-        documents = self._response_values(response, "documents")
-        if not documents:
-            return None
-
-        document = documents[0]
-        if isinstance(document, str):
-            return cast(Dict[str, object], json.loads(document))
-        if isinstance(document, dict):
-            return cast(Dict[str, object], document)
-        return None
-
     def list_layer(self, layer: str) -> List[Dict[str, object]]:
         """Return layer payloads from the available store, ordered oldest to newest."""
         if self._collection is None:
-            items = list(self._fallback[layer].values())
-            return self._sort_layer_payloads(layer, items)
-
-        try:  # pragma: no cover - depends on chromadb
-            query = self._collection.get(
-                where={"layer": layer},
-                include=["documents"],
+            return self._sort_layer_payloads(
+                layer, list(self._fallback[layer].values())
             )
-            documents = self._response_values(query, "documents")
-            parsed: List[Dict[str, object]] = []
-            for doc in documents:
-                if isinstance(doc, str):
-                    parsed.append(cast(Dict[str, object], json.loads(doc)))
-            return self._sort_layer_payloads(layer, parsed)
+
+        try:
+            documents = self._collection.list_documents(layer)
+            return self._sort_layer_payloads(
+                layer, [self._decode_document(document) for document in documents]
+            )
         except Exception as exc:
             raise MemoryError(
                 f"Failed to query {layer} memory (error_type={type(exc).__name__})."
@@ -624,59 +551,79 @@ class ChromaMemoryStore:
             items = self.list_layer(layer)
             return items[-limit:] if limit < len(items) else items
 
-        if self._collection is not None and self._supports_vector_query:
-            try:  # pragma: no cover - depends on chromadb
-                response = self._collection.query(
-                    query_texts=[normalized_query],
-                    where={"layer": layer},
-                    n_results=limit,
-                    include=["documents", "distances"],
+        if self._collection is not None and self._embedding_fn is not None:
+            try:
+                return self._vector_search(
+                    self._collection, layer, normalized_query, limit
                 )
-                documents = self._response_first_values(response, "documents")
-                distances = self._response_first_values(response, "distances")
-                ranked: List[Dict[str, object]] = []
-                for index, document in enumerate(documents):
-                    raw_payload = (
-                        json.loads(document) if isinstance(document, str) else document
-                    )
-                    if not isinstance(raw_payload, dict):
-                        continue
-                    payload = cast(Dict[str, object], raw_payload)
-                    score = 0.0
-                    if index < len(distances):
-                        distance_raw = distances[index]
-                        if isinstance(distance_raw, (str, int, float)):
-                            distance = float(distance_raw)
-                            score = 1.0 / (1.0 + distance)
-                        else:
-                            score = 0.0
-                    enriched = dict(payload)
-                    enriched["_score"] = round(score, 6)
-                    ranked.append(enriched)
-                if ranked:
-                    ranked.sort(key=self._score_from_payload, reverse=True)
-                    return ranked[:limit]
             except Exception as exc:
                 self._logger.warning(
-                    "Chroma query failed (error_type=%s); falling back to local scoring.",
+                    "SQLite vector search failed (error_type=%s); using text search.",
                     type(exc).__name__,
                 )
 
-        return self._fallback_search(layer, normalized_query, limit)
+        return self._fallback_search(self.list_layer(layer), normalized_query, limit)
 
+    def _vector_search(
+        self, collection: SQLiteMemoryCollection, layer: str, query: str, limit: int
+    ) -> List[Dict[str, object]]:
+        entries = collection.list_vectors(layer)
+        if not entries:
+            return []
+
+        query_vector = self._embed([query])[0]
+        missing = [
+            (entry_id, doc) for entry_id, doc, vector in entries if vector is None
+        ]
+        filled: Dict[str, List[float]] = {}
+        batch_size = 32
+        for offset in range(0, len(missing), batch_size):
+            batch = missing[offset : offset + batch_size]
+            vectors = self._embed([doc for _, doc in batch])
+            if any(len(vector) != len(query_vector) for vector in vectors):
+                raise ValueError("Embedding dimensions differ.")
+            collection.save_vectors(
+                layer,
+                [
+                    (entry_id, doc, json.dumps(vector))
+                    for (entry_id, doc), vector in zip(batch, vectors, strict=True)
+                ],
+            )
+            filled.update(
+                (entry_id, vector)
+                for (entry_id, _), vector in zip(batch, vectors, strict=True)
+            )
+
+        ranked: List[Tuple[float, str]] = []
+        for entry_id, document, embedding in entries:
+            vector = (
+                filled[entry_id]
+                if embedding is None
+                else cast(List[float], json.loads(embedding))
+            )
+            distance = sum(
+                (left - right) ** 2
+                for left, right in zip(query_vector, vector, strict=True)
+            )
+            ranked.append((distance, document))
+        ranked.sort(key=lambda item: item[0])
+        return [
+            {
+                **self._decode_document(document),
+                "_score": round(1.0 / (1.0 + distance), 6),
+            }
+            for distance, document in ranked[:limit]
+        ]
+
+    @staticmethod
     def _fallback_search(
-        self,
-        layer: str,
+        storage: Sequence[Dict[str, object]],
         query: str,
         limit: int,
     ) -> List[Dict[str, object]]:
-        storage = self._fallback.get(layer, {})
-        if not storage:
-            return []
-
         query_lower = query.lower()
         scored: List[Tuple[float, Dict[str, object]]] = []
-        for payload in storage.values():
+        for payload in storage:
             text = json.dumps(payload, default=str).lower()
             if not text:
                 continue
@@ -693,31 +640,20 @@ class ChromaMemoryStore:
         scored.sort(key=lambda item: item[0], reverse=True)
         return [item[1] for item in scored[:limit]]
 
-    @staticmethod
-    def _score_from_payload(payload: Dict[str, object]) -> float:
-        """Return a sortable score from a JSON-like payload."""
-        value = payload.get("_score")
-        if isinstance(value, (str, int, float)):
-            try:
-                return float(value)
-            except ValueError:
-                return 0.0
-        return 0.0
-
 
 class MemoryManager:
     """Coordinates memory interactions across layers."""
 
     def __init__(self, config: AppConfig) -> None:
         self._redis_store = RedisMemoryStore(config)
-        self._chroma_store = ChromaMemoryStore(config)
+        self._long_term_store = LongTermMemoryStore(config)
         self._logger = LOGGER
         self._revision_logger = MemoryRevisionLogger()
 
     @property
     def long_term_memory_is_durable(self) -> bool:
         """Return whether episodic, semantic, review, and analytics writes persist."""
-        return self._chroma_store.is_durable
+        return self._long_term_store.is_durable
 
     def put_working_item(self, item: WorkingMemoryItem) -> None:
         """Store a working memory item with error handling."""
@@ -739,7 +675,7 @@ class MemoryManager:
         self._logger.debug("Recording episodic memory %s", entry.id)
         entry_dict = asdict(entry)
         with log_span("memory.record_episodic", id=entry.id):
-            self._chroma_store.add_episodic(entry)
+            self._long_term_store.add_episodic(entry)
             self._revision_logger.log("episodic", entry.id, entry_dict)
         emit_metric("memory.write", layer="episodic")
         self._publish_metrics_snapshot()
@@ -749,7 +685,7 @@ class MemoryManager:
         self._logger.debug("Recording semantic node %s", node.id)
         node_dict = asdict(node)
         with log_span("memory.record_semantic", id=node.id):
-            self._chroma_store.add_semantic(node)
+            self._long_term_store.add_semantic(node)
             self._revision_logger.log("semantic", node.id, node_dict)
         emit_metric("memory.write", layer="semantic")
         self._publish_metrics_snapshot()
@@ -759,7 +695,7 @@ class MemoryManager:
         self._logger.debug("Recording review %s", record.id)
         record_dict = asdict(record)
         with log_span("memory.record_review", id=record.id):
-            self._chroma_store.add_review(record)
+            self._long_term_store.add_review(record)
             self._revision_logger.log("review", record.id, record_dict)
         emit_metric("memory.write", layer="review")
         publish_event("review.recorded", review=record_dict)
@@ -770,7 +706,7 @@ class MemoryManager:
         self._logger.debug("Recording drift analytics %s", record.id)
         record_dict = asdict(record)
         with log_span("memory.record_drift_analytics", id=record.id):
-            self._chroma_store.add_drift_analytics(record)
+            self._long_term_store.add_drift_analytics(record)
             self._revision_logger.log("analytics", record.id, record_dict)
         emit_metric("memory.write", layer="analytics")
         publish_event("controller.analytics.persisted", analytics=record_dict)
@@ -778,14 +714,14 @@ class MemoryManager:
 
     def get_semantic_node(self, node_id: str) -> Optional[SemanticNode]:
         """Return a semantic node by id, or None when unavailable."""
-        payload = self._chroma_store.get_semantic(node_id)
+        payload = self._long_term_store.get_semantic(node_id)
         if payload is None:
             return None
         return self._hydrate_semantic(payload)
 
     def list_semantic_nodes(self, limit: Optional[int] = None) -> List[SemanticNode]:
         """Return semantic nodes ordered by timestamp ascending, optionally limited."""
-        payloads = self._chroma_store.list_layer("semantic")
+        payloads = self._long_term_store.list_layer("semantic")
         nodes: List[SemanticNode] = []
         for payload in payloads:
             node = self._hydrate_semantic(payload)
@@ -800,7 +736,7 @@ class MemoryManager:
 
     def list_drift_analytics(self, limit: int = 50) -> List[DriftAnalyticsRecord]:
         """Return recent drift analytics records ordered by timestamp."""
-        payloads = self._chroma_store.list_layer("analytics")
+        payloads = self._long_term_store.list_layer("analytics")
         records: List[DriftAnalyticsRecord] = []
         for payload in payloads:
             record = self._hydrate_drift_analytics(payload)
@@ -904,7 +840,7 @@ class MemoryManager:
         """List stored items for the requested layer."""
         if layer not in {"episodic", "semantic", "review", "analytics"}:
             raise MemoryError(f"Unsupported memory layer requested: {layer}")
-        return self._chroma_store.list_layer(layer)
+        return self._long_term_store.list_layer(layer)
 
     def query_layer(
         self, layer: str, query: str, limit: int = 5
@@ -912,7 +848,7 @@ class MemoryManager:
         """Search stored items for the requested layer."""
         if layer not in {"episodic", "semantic", "review", "analytics"}:
             raise MemoryError(f"Unsupported memory layer requested: {layer}")
-        return self._chroma_store.query_layer(layer, query, limit)
+        return self._long_term_store.query_layer(layer, query, limit)
 
     def list_working_items(self, pattern: str = "*") -> List[WorkingMemoryItem]:
         """List working memory records for UI inspection."""

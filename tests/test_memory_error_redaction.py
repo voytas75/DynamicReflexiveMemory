@@ -9,14 +9,15 @@ import pytest
 
 from config.settings import EmbeddingConfig
 from core.exceptions import MemoryError
-from core.memory_manager import ChromaMemoryStore
+from core.memory_manager import LongTermMemoryStore
 
 
-def _chroma_store() -> ChromaMemoryStore:
+def _long_term_store() -> LongTermMemoryStore:
     """Build a minimal Chroma store instance without local runtime services."""
-    store = ChromaMemoryStore.__new__(ChromaMemoryStore)
-    store._logger = logging.getLogger("drm.memory.chroma")
+    store = LongTermMemoryStore.__new__(LongTermMemoryStore)
+    store._logger = logging.getLogger("drm.memory.long_term")
     store._collection = None
+    store._embedding_fn = None
     store._fallback = {
         "episodic": {},
         "semantic": {},
@@ -43,8 +44,8 @@ def test_azure_embedding_client_initialisation_redacts_failure_details(
     monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.openai.azure.com")
     monkeypatch.setattr("core.memory_manager.AzureOpenAI", FailingAzureClient)
 
-    caplog.set_level(logging.ERROR, logger="drm.memory.chroma")
-    embedding = _chroma_store()._build_azure_embedding_function(
+    caplog.set_level(logging.ERROR, logger="drm.memory.long_term")
+    embedding = _long_term_store()._build_azure_embedding_function(
         EmbeddingConfig(provider="azure", model="embedding-model")
     )
 
@@ -73,30 +74,30 @@ def test_azure_embedding_request_redacts_failure_details(
     monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.openai.azure.com")
     monkeypatch.setattr("core.memory_manager.AzureOpenAI", AzureClient)
 
-    embedding = _chroma_store()._build_azure_embedding_function(
+    embedding = _long_term_store()._build_azure_embedding_function(
         EmbeddingConfig(provider="azure", model="embedding-model")
     )
     assert embedding is not None
 
     with pytest.raises(MemoryError, match="Azure embedding request failed") as error:
-        embedding.embed_query(marker)
+        embedding([marker])
 
     assert marker not in str(error.value)
     assert error.value.__cause__ is None
 
 
-def test_chroma_fallback_redacts_permission_failure_details(
+def test_long_term_fallback_redacts_permission_failure_details(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    marker = "chroma-fallback-result-marker"
+    marker = "long-term-fallback-result-marker"
 
     class FailingCollection:
-        def upsert(self, **_: object) -> None:
+        def upsert(self, *_: object) -> None:
             raise PermissionError(f"permission denied: {marker}")
 
-    store = _chroma_store()
+    store = _long_term_store()
     store._collection = FailingCollection()
-    caplog.set_level(logging.WARNING, logger="drm.memory.chroma")
+    caplog.set_level(logging.WARNING, logger="drm.memory.long_term")
 
     store._store_in_collection("episodic", "episode-id", {"content": marker})
 
@@ -105,17 +106,17 @@ def test_chroma_fallback_redacts_permission_failure_details(
     assert "error_type=PermissionError" in caplog.text
 
 
-def test_chroma_write_error_redacts_failure_details() -> None:
-    marker = "chroma-write-provider-secret-marker"
+def test_long_term_write_error_redacts_failure_details() -> None:
+    marker = "long-term-write-provider-secret-marker"
 
     class ProviderFailure(Exception):
         """Synthetic storage failure carrying sensitive-looking detail."""
 
     class FailingCollection:
-        def upsert(self, **_: object) -> None:
+        def upsert(self, *_: object) -> None:
             raise ProviderFailure(marker)
 
-    store = _chroma_store()
+    store = _long_term_store()
     store._collection = FailingCollection()
 
     with pytest.raises(

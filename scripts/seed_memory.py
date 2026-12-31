@@ -29,7 +29,7 @@ LOGGER = logging.getLogger("drm.seed")
 
 
 def seed_memory(config_path: Path | None = None) -> None:
-    """Insert sample memory objects into Redis and embedded ChromaDB layers."""
+    """Insert sample memory objects into Redis and SQLite layers."""
     config = get_app_config(config_path)
     manager = MemoryManager(config)
 

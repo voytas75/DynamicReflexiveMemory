@@ -60,6 +60,10 @@ def test_live_task_loop_persists_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = _load_sample_config(tmp_path)
+    config.memory.chromadb.persist_directory = str(tmp_path / "memory")
+    config.embedding = None
+    monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
+    monkeypatch.setattr("core.memory_manager.redis_module", None)
     config.review.auto_reviewer_model = "review-stub"
     config.review.auto_reviewer_provider = "ollama"
     config.llm.workflows["fast"].provider = "ollama"
@@ -107,6 +111,7 @@ def test_live_task_loop_persists_artifacts(
     outcome = loop.run_task("Draft integration plan for QA.")
 
     assert outcome.result.content == "Task completed successfully."
+    assert loop._memory_manager.long_term_memory_is_durable
     assert outcome.review.quality_score == pytest.approx(0.95)
     assert outcome.review.suggestions == ["Keep monitoring latency."]
     assert outcome.drift_advisory is None

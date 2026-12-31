@@ -24,7 +24,7 @@ def _load_config(tmp_path: Path) -> settings.AppConfig:
 
 
 def _install_stub_modules(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, redis_ping_ok: bool = True
+    monkeypatch: pytest.MonkeyPatch, redis_ping_ok: bool = True
 ) -> None:
     class _RedisClient:
         def __init__(self, **_: object) -> None:
@@ -36,11 +36,9 @@ def _install_stub_modules(
             raise RuntimeError("redis ping failed")
 
     redis_module = types.SimpleNamespace(Redis=_RedisClient)
-    chroma_module = _build_chroma_stub(tmp_path)
     litellm_module = types.SimpleNamespace(__version__="1.84.0")
 
     monkeypatch.setitem(sys.modules, "redis", redis_module)
-    monkeypatch.setitem(sys.modules, "chromadb", chroma_module)
     monkeypatch.setitem(sys.modules, "litellm", litellm_module)
 
     monkeypatch.setattr("core.health.metadata.version", lambda _: "1.84.0")
@@ -50,24 +48,13 @@ def _install_stub_modules(
     )
 
 
-def _build_chroma_stub(tmp_path: Path) -> types.SimpleNamespace:
-    class _Client:
-        def __init__(self, path: str) -> None:
-            self._path = path
-
-        def list_collections(self) -> list[object]:  # pragma: no cover - empty stub
-            return []
-
-    return types.SimpleNamespace(PersistentClient=_Client)
-
-
 def test_health_checks_with_stubbed_dependencies(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     config = _load_config(tmp_path)
     config.memory.chromadb.persist_directory = str(tmp_path / "chroma")
 
-    _install_stub_modules(monkeypatch, tmp_path)
+    _install_stub_modules(monkeypatch)
 
     monkeypatch.setenv("AZURE_OPENAI_API_KEY", "key")
     monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.com")
@@ -107,7 +94,7 @@ def test_health_checks_warn_on_redis_failure(
     config = _load_config(tmp_path)
     config.memory.chromadb.persist_directory = str(tmp_path / "chroma")
 
-    _install_stub_modules(monkeypatch, tmp_path, redis_ping_ok=False)
+    _install_stub_modules(monkeypatch, redis_ping_ok=False)
 
     warnings = run_startup_checks(config)
     assert warnings
@@ -122,7 +109,7 @@ def test_health_checks_warn_when_standard_embedding_missing(
     assert config.embedding is not None
     config.embedding.model = "text-embedding-3-large"
 
-    _install_stub_modules(monkeypatch, tmp_path)
+    _install_stub_modules(monkeypatch)
 
     monkeypatch.setenv("AZURE_OPENAI_API_KEY", "key")
     monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.com")
@@ -141,7 +128,7 @@ def test_health_checks_skip_warning_for_custom_embedding(
     assert config.embedding is not None
     config.embedding.model = "custom-embedding-deployment"
 
-    _install_stub_modules(monkeypatch, tmp_path)
+    _install_stub_modules(monkeypatch)
 
     monkeypatch.setenv("AZURE_OPENAI_API_KEY", "key")
     monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.com")
@@ -149,3 +136,17 @@ def test_health_checks_skip_warning_for_custom_embedding(
 
     warnings = run_startup_checks(config)
     assert warnings == []
+
+
+def test_health_checks_warn_on_unavailable_sqlite(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = _load_config(tmp_path)
+    existing_file = tmp_path / "file"
+    existing_file.touch()
+    config.memory.chromadb.persist_directory = str(existing_file)
+    _install_stub_modules(monkeypatch)
+
+    warnings = run_startup_checks(config)
+
+    assert "SQLite long-term memory unavailable; using in-memory fallback." in warnings

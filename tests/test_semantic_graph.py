@@ -17,8 +17,7 @@ def _bootstrap_manager(
 ) -> MemoryManager:
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
     config = load_app_config()
     return MemoryManager(config)
 

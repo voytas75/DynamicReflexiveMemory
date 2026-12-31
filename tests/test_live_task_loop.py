@@ -90,7 +90,7 @@ class _AdvisoryController:
         return "Latency drift detected."
 
 
-def test_live_task_loop_marks_volatile_chroma_fallback_partial(
+def test_live_task_loop_marks_volatile_long_term_fallback_partial(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -98,8 +98,7 @@ def test_live_task_loop_marks_volatile_chroma_fallback_partial(
 
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     config = load_app_config()
     memory_manager = MemoryManager(config)
@@ -144,8 +143,7 @@ def test_live_task_loop_marks_primary_persistence_failure_partial(
 ) -> None:
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     class FailingMemoryManager(MemoryManager):
         def record_episodic(self, entry: EpisodicMemoryEntry) -> None:
@@ -196,8 +194,7 @@ def test_live_task_loop_marks_semantic_read_failure_partial(
 ) -> None:
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     class SemanticReadFailureManager(MemoryManager):
         @property
@@ -257,8 +254,7 @@ def test_live_task_loop_persists_drift_advisory_and_mitigation(
 ) -> None:
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     class DurableMemoryManager(MemoryManager):
         @property
@@ -301,8 +297,7 @@ def test_live_task_loop_reraises_review_errors(
 ) -> None:
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     config = load_app_config()
     loop = LiveTaskLoop(
@@ -323,8 +318,7 @@ def test_live_task_loop_private_helpers(
 ) -> None:
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     config = load_app_config()
     memory_manager = MemoryManager(config)
@@ -379,8 +373,7 @@ def test_live_task_loop_handles_memory_errors(
 ) -> None:
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     class FailingMemoryManager(MemoryManager):
         def record_review(self, record: ReviewRecord) -> None:

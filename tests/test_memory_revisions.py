@@ -41,8 +41,7 @@ def test_memory_revision_log_records_changes(
 
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     config = load_app_config()
     manager = MemoryManager(config)
@@ -85,8 +84,7 @@ def test_memory_revision_log_redacts_content_by_default(
     log_path = tmp_path / "revisions.jsonl"
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(log_path))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     manager = MemoryManager(load_app_config())
     manager.record_episodic(
@@ -179,8 +177,7 @@ def test_revision_log_verification_and_replay(
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(log_path))
     monkeypatch.setenv("DRM_MEMORY_AUDIT_LOG_MODE", "full")
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     config = load_app_config()
     manager = MemoryManager(config)
@@ -229,8 +226,7 @@ def test_query_layer_prefers_relevant_results(
 
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     config = load_app_config()
     manager = MemoryManager(config)
@@ -262,8 +258,7 @@ def test_memory_mitigation_prunes_and_decays(
 ) -> None:
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     manager = MemoryManager(load_app_config())
     for index in range(3):
@@ -315,8 +310,7 @@ def test_memory_manager_validates_layers(
 ) -> None:
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     manager = MemoryManager(load_app_config())
 
@@ -334,8 +328,7 @@ def test_drift_analytics_hydration_and_metrics(
 ) -> None:
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     manager = MemoryManager(load_app_config())
     manager.put_working_item(
@@ -375,8 +368,7 @@ def test_semantic_linking_and_neighbors(
 ) -> None:
     monkeypatch.setenv("DRM_MEMORY_LOG_PATH", str(tmp_path / "revisions.jsonl"))
     monkeypatch.setattr("core.memory_manager.redis_module", None)
-    monkeypatch.setattr("core.memory_manager.chromadb_module", None)
-    monkeypatch.setattr("core.memory_manager.chroma_embeddings_module", None)
+    monkeypatch.setattr("core.memory_manager.SQLiteMemoryCollection", lambda *_: None)
 
     manager = MemoryManager(load_app_config())
     manager.record_semantic(
